@@ -142,10 +142,15 @@ struct Forward final {
   std::vector<std::array<std::vector<uint16_t>, AneMixers::kChunks>> outputs;
   double milliseconds = 0.0;
 };
+// Scratch for any projection here. Apple7/8's tiles split the rows, so they keep partial sums too.
+LinearScratch room(MetalBackend &backend) {
+  const auto part = [&] { return test::sharedBuffer(backend, 4 << 20); };
+  return {.input = part(), .sums = part(), .partials = part(), .counters = part()};
+}
+
 Forward forward(MetalBackend &backend, const Linear &linear, const Model &model, AneMixers *split,
                 const std::array<MetalBuffer, 2> &inputs, std::array<uint32_t, 2> rows) {
-  const auto part = [&] { return test::sharedBuffer(backend, 1 << 20); };
-  const LinearScratch scratch{.input = part(), .sums = part(), .partials = part(), .counters = part()};
+  const LinearScratch scratch = room(backend);
   const uint32_t total = rows[0] + rows[1];
   const bool splits = split && split->splits(total);
   CommandGraph graph;
@@ -315,8 +320,7 @@ void computes(MetalBackend &backend, const Linear &linear, const Model &model, d
 
   // The other side has surfaces, programs and lanes of its own but computes the same, in every chunk.
   const auto sides = splitOf(backend, model, AneMixers::kMinimumRows, model.layers(), share);
-  const LinearScratch scratch{.input = test::sharedBuffer(backend, 1 << 20),
-                              .sums = test::sharedBuffer(backend, 1 << 20)};
+  const LinearScratch scratch = room(backend);
   static_cast<void>(sides->begin(4 * kChunkRows));
   CommandGraph graph;
   std::array<MetalBuffer, AneMixers::kChunks> plain, added;
@@ -431,9 +435,9 @@ void computes(MetalBackend &backend, const Linear &linear, const Model &model, d
   static_cast<void>(split->begin(2 * kChunkRows));
   CommandGraph trial;
   const MetalBuffer tried = test::sharedBuffer(backend, uint64_t{kChunkRows} * model.projections[1].outputSize * 2);
-  const LinearScratch room{.input = test::sharedBuffer(backend, 1 << 20), .sums = test::sharedBuffer(backend, 1 << 20)};
+  const LinearScratch around = room(backend);
   split->hand(trial, 1, 0, inputs[0], kChunkRows);
-  if (const Projection *const rest = split->rest(0)) linear.addProjection(trial, inputs[0], *rest, tried, kChunkRows, room);
+  if (const Projection *const rest = split->rest(0)) linear.addProjection(trial, inputs[0], *rest, tried, kChunkRows, around);
   split->take(trial, 0, tried);
   if (!split->finish(split->commit(trial, {}).wait())) fail("a trial: unusable: " + split->reason());
   for (uint64_t at = 0; at < whole[1].size(); ++at)
@@ -453,7 +457,7 @@ void computes(MetalBackend &backend, const Linear &linear, const Model &model, d
 
   const MetalBuffer normalized = normalizedRows(backend, kChunkRows),
                     projected = test::sharedBuffer(backend, uint64_t{kChunkRows} * 1088 * sizeof(uint16_t));
-  if (const double error = split->verify(linear, normalized, projected, {}); !(error > 0.0 && error <= kMaximumError))
+  if (const double error = split->verify(linear, normalized, projected, around); !(error > 0.0 && error <= kMaximumError))
     fail("verify returned " + std::to_string(error));
   section("verify at " + percent(share) + ": every function and the GPU's columns against the GPU's projections");
 }

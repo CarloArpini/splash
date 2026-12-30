@@ -147,10 +147,10 @@ public:
     const std::vector<std::vector<float>> alone = capturedStates(gpu, own, boundaries);
     for (size_t at = 0; at < boundaries.size(); ++at) {
       const double error = apart(states[at], alone[at]), step = apart(states[at], states[at ? at - 1 : 1]);
-      require(error <= limit() && 2.0 * error < step, name_ + ": the state after " + std::to_string(boundaries[at]) +
-                                                          " rows lies " + std::to_string(error) +
-                                                          " from the GPU alone's, and " + std::to_string(step) +
-                                                          " from another row's");
+      // Apple7/8's tiles give a row the same bits in any company, so the GPU alone shows no rounding to go by there.
+      require(error <= (small_ ? std::max(limit(), 0.35) : limit()) && 2.0 * error < step,
+              name_ + ": the state after " + std::to_string(boundaries[at]) + " rows lies " + std::to_string(error) +
+                  " from the GPU alone's, and " + std::to_string(step) + " from another row's");
     }
     std::cout << name_ << ": a state cached inside the command holds the rows before it\n";
   }
