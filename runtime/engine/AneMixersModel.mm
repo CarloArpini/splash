@@ -61,7 +61,7 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
     split->setShares(shares, cancelled);
     return check(*split);
   };
-  const std::string key = ops::AneMixers::calibrationKey(layers, outputs) + " device " +
+  const std::string key = ops::AneMixers::calibrationKey(layers, operators.linear(), outputs) + " device " +
                           backend.capabilities().deviceName +
                           " macos " + [[NSProcessInfo processInfo] operatingSystemVersionString].UTF8String +
                           " build " + std::string(buildId);

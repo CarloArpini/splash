@@ -66,7 +66,7 @@ const char *AneMixers::unsupported(std::span<const Projection *const> layers, Si
   return nullptr;
 }
 
-std::string AneMixers::calibrationKey(std::span<const Projection *const> layers,
+std::string AneMixers::calibrationKey(std::span<const Projection *const> layers, const Linear &linear,
                                       std::span<const Projection *const> outputs) {
   if (const char *reason = unsupported(layers)) throw std::invalid_argument(reason);
   std::string key = "ane-mixers calibration";
@@ -78,7 +78,7 @@ std::string AneMixers::calibrationKey(std::span<const Projection *const> layers,
         key += ":g" + std::to_string(segment.kernelFormat());
     }
   }
-  return key;
+  return key + " int8-activations " + (linear.int8Activations() == Int8Activations::Off ? "off" : "on");
 }
 
 // Every segment of planes begins at one of its tiles, and those of plain rows come after them, so a cut at any multiple

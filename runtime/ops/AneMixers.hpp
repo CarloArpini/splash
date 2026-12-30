@@ -69,8 +69,8 @@ public:
   // The first columns of a projection that make up `share` of them, to the nearest tile that a view of the rest may
   // begin with; at least one, and all at 1.
   [[nodiscard]] static uint32_t columnsOf(const Projection &projection, double share);
-  // Tells calibrations apart by the projections' shapes and formats.
-  [[nodiscard]] static std::string calibrationKey(std::span<const Projection *const> layers,
+  // Tells calibrations apart by the projections' shapes and formats and by the Int8Activations of `linear`.
+  [[nodiscard]] static std::string calibrationKey(std::span<const Projection *const> layers, const Linear &linear,
                                                   std::span<const Projection *const> outputs = {});
 
   [[nodiscard]] double largestShare() const noexcept override {

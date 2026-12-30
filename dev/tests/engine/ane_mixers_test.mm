@@ -144,7 +144,7 @@ struct Forward final {
 };
 // Scratch for any projection here. Apple7/8's tiles split the rows, so they keep partial sums too.
 LinearScratch room(MetalBackend &backend) {
-  const auto part = [&] { return test::sharedBuffer(backend, 4 << 20); };
+  const auto part = [&] { return test::sharedBuffer(backend, 8 << 20); };
   return {.input = part(), .sums = part(), .partials = part(), .counters = part()};
 }
 
@@ -546,8 +546,12 @@ void takes(MetalBackend &backend) {
   section("takes: a share of the columns in whole tiles, with the memory that it plans");
 
   const std::vector<const Projection *> first{&model.projections[0]};
-  if (AneMixers::calibrationKey(model.layers()) == AneMixers::calibrationKey(first))
+  const Linear on(backend.capabilities(), Int8Activations::On, StepKind::Prefill),
+      off(backend.capabilities(), Int8Activations::Off, StepKind::Prefill);
+  if (AneMixers::calibrationKey(model.layers(), on) == AneMixers::calibrationKey(first, on))
     fail("two models share a calibration");
+  if (AneMixers::calibrationKey(model.layers(), on) == AneMixers::calibrationKey(model.layers(), off))
+    fail("int8 activations on and off share a calibration key");
   CommandGraph graph;
   const MetalBuffer rows = normalizedRows(backend, 512);
   static_cast<void>(split->begin(1024));
