@@ -1895,6 +1895,8 @@ matrix operations. Later families never take them.
   do not run, then the functions that pad least on the next. Where the Neural
   Engine refuses the calibrated program, the start tries smaller two-step shares,
   then one step alone.
+  A MoE prompt's chunks take turns here too, from its second command on: the
+  first holds one chunk and tells the time that the bound below needs.
 - **Prefill commands.** While other requests decode, a command holds at least
   `--contended-prefill-rows` rows. Alone it holds the rows that fit 2 s a Metal
   command buffer, one a layer (`--prefill-bound-ms`), as macOS aborts a buffer

@@ -839,6 +839,17 @@ TEST(OverlappedChunksFillACommandAlone) {
               return item.tokenCount == 2010 - 10 * item.requestId;
             }), "two short prompts did not share a command whole");
   }
+  // Apple7/8's bound on a lone prompt's command holds a chunk until a command told its time, then two where they fit.
+  for (const double bound : {8000.0, 2500.0}) {
+    Sim sim(test::k48GQwen4, {.limits = overlapped, .isolatedBoundMilliseconds = bound});
+    sim.lane(1, 0, 20'000);
+    const BatchPlan first = sim.plan();
+    require(first.items[0].tokenCount == kChunk, "the first bounded command took more than a chunk");
+    sim.run(first);
+    const uint32_t rows = sim.plan().items[0].tokenCount;
+    require(bound > 5000.0 ? rows == 2 * kChunk : rows <= kChunk,
+            "a bound of " + std::to_string(bound) + " ms took " + std::to_string(rows) + " rows");
+  }
   // One whose split takes no chunk is cut as if it had none.
   uint32_t alone = 0;
   for (const uint32_t least : {1u, 2 * kChunk}) {
@@ -3271,6 +3282,24 @@ TEST(APromotionKeepsTheIsolatedBound) {
           "a promoted isolated command took " + std::to_string(rowsOf(plan)) + " rows, past its isolated bound");
   completePrefill(sim, plan, {.wallMilliseconds = 5.0 * rowsOf(plan)});
   require(sim.scheduler.snapshot().boundCuts == 0, "a promoted isolated command counted a bound cut");
+  // Nor does it take two chunks where they overlap, with a bound that holds them or with none.
+  model::CommandLimits overlapped = limits(2 * kChunk);
+  overlapped.overlapRows = 2 * kChunk;
+  for (const double bound : {kUnboundedPrefillCommand, 1.0e6}) {
+    Sim two(test::k48GQwen4, {.limits = overlapped, .isolatedBoundMilliseconds = bound});
+    measureACommand(two, 1, kChunk, 5.0 * kChunk);
+    two.lane(2, 0, 20'000);
+    two.decoder(3, RequestPriority::Foreground);
+    two.scheduler.promoteStarved(two.now, nullptr);
+    two.now += 10'001.0;
+    two.scheduler.promoteStarved(two.now, nullptr);
+    two.scheduler.cancel(3);
+    two.scheduler.remove(3);
+    two.scheduler.submit(request(4, 24, RequestPriority::Foreground));
+    const BatchPlan promoted = two.plan();
+    require(promoted.items.front().requestId == 2 && rowsOf(promoted) == kChunk,
+            "a promoted command took " + std::to_string(rowsOf(promoted)) + " rows of chunks that overlap");
+  }
 }
 
 // A promotion runs at most a chunk while a request of a higher own priority waits to prefill, and beside a decoder

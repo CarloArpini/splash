@@ -582,8 +582,10 @@ std::pair<uint32_t, UnitCause> Scheduler::cutRows(const Lane &leader, uint32_t m
 }
 
 uint32_t Scheduler::isolatedRows(const Lane &leader) const {
+  const uint32_t most = groupRows(leader);
   if (!std::isfinite(config_.isolatedBoundMilliseconds))
-    return groupRows(leader);
+    return most;
+  // Two chunks that take turns only once a command told their time.
   if (!measured_ || measured_->milliseconds <= 0.0)
     return kChunk;
   // As cutRows: the last command's time a row, more where this lane's layers
@@ -595,14 +597,14 @@ uint32_t Scheduler::isolatedRows(const Lane &leader) const {
       measured_->layerPairs && pairs > double(measured_->layerPairs) ? double(measured_->layerPairs) / pairs : 1.0;
   const double fitting = measured_->rows * config_.isolatedBoundMilliseconds * config_.isolatedBuffers /
                          measured_->milliseconds * deeper;
-  if (fitting >= kChunk)
-    return kChunk;
+  if (fitting >= most)
+    return most;
   // With tail alignment the bound keeps the most whole multiples of it that
   // fit, rather than halving: on an M1 Max a whole-command bound of 2 s at
   // 10K of context halved to 256-row commands where 384 rows fit.
   if (const uint32_t align = config_.tailAlignment; align && fitting >= align)
     return static_cast<uint32_t>(fitting) / align * align;
-  uint32_t rows = kChunk;
+  uint32_t rows = most;
   while (rows > kMinimumPrefillRows && rows > fitting)
     rows /= 2;
   return rows;

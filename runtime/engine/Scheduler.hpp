@@ -371,7 +371,8 @@ private:
   [[nodiscard]] double predicted(std::span<const model::PrefillLane> lanes) const;
   // The rows that the decode gap holds, never fewer than the floor's, or the prompt's rest whole or in two even halves.
   [[nodiscard]] std::pair<uint32_t, UnitCause> cutRows(const Lane &leader, uint32_t most) const;
-  // The rows of an isolated command of the leader within the isolated bound, at the last command's time a row.
+  // The rows of an isolated command of the leader within the isolated bound, at the last command's time a row: a chunk's at
+  // most, or those of the chunks that take turns.
   [[nodiscard]] uint32_t isolatedRows(const Lane &leader) const;
   // The leader's rows less a short tail past a multiple of the tail alignment, where they finish its prompt.
   [[nodiscard]] uint32_t trimmedTail(const Lane &leader, uint32_t rows) const;
