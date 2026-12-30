@@ -169,7 +169,7 @@ void testServerCommandLines(const char *path) {
       {"ane_ffn_share", [](NativeArguments &read) { read.resources.aneFfn.given = {.share = 0.35}; }},
       {"ane_ffn_rows",
        [](NativeArguments &read) { read.resources.aneFfn.given = {.share = 0.35, .minimumRows = 520}; }},
-      {"ane_ffn_gpu", [](NativeArguments &read) { read.resources.aneFfn.given = engine::AneFfnSetting::fromGiven(0.0, {}).given; }},
+      {"ane_ffn_gpu", [](NativeArguments &read) { read.resources.aneFfn.given = engine::AneSplitSetting::fromGiven(0.0, {}).given; }},
       // --disable-ane outranks a share, which the server then leaves out.
       {"ane_ffn_disabled", [](NativeArguments &read) { read.resources.aneFfn.enabled = false; }},
       {"prefill_full",
@@ -231,7 +231,7 @@ void testServerCommandLines(const char *path) {
       {"expert_file_cache_off", [](NativeArguments &) {}},
       {"sparse_kv_memory", [](NativeArguments &read) { read.resources.sparseKvMemory = 1200 * (kGiB >> 10); }},
   };
-  const auto sameGiven = [](const std::optional<engine::AneFfnSetting::Given> &a, const std::optional<engine::AneFfnSetting::Given> &b) {
+  const auto sameGiven = [](const std::optional<engine::AneSplitSetting::Given> &a, const std::optional<engine::AneSplitSetting::Given> &b) {
     return a.has_value() == b.has_value() && (!a || (a->share == b->share && a->minimumRows == b->minimumRows));
   };
   // Every field but the model inspected from the directory, whose RoPE

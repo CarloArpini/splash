@@ -183,8 +183,8 @@ struct ServeSettingsTests {
                                               "--disable-ane", "--recalibrate-ane", "--ane-ffn-share", "--ane-ffn-minimum-rows", "--max-image-pixels", "--default-reasoning-effort",
                                               "--strict-thinking"],
                                    contextTokens: 262_144, maxContextTokens: 262_144)
-    static let moe = ModelFamily(unusable: ["--ple-memory", "--ple-file-cache", "--sparse-kv-memory", "--disable-ane", "--recalibrate-ane",
-                                             "--ane-ffn-share", "--ane-ffn-minimum-rows"],
+    static let moe = ModelFamily(unusable: ["--ple-memory", "--ple-file-cache", "--sparse-kv-memory", "--ane-ffn-share",
+                                             "--ane-ffn-minimum-rows"],
                                  contextTokens: 262_144, maxContextTokens: 1_010_000)
     /// Inkling 2's options, as the runtime reports its family.
     static let inkling = ModelFamily(unusable: ["--state-format", "--cached-states", "--ple-memory", "--ple-file-cache", "--sparse-kv-memory",
@@ -231,7 +231,7 @@ struct ServeSettingsTests {
         #expect(Self.flint.weights(quantizable: true) == Self.flint)
         #expect(LaunchOptions.options(.memory, for: .unknown).count == 7)
         // Recalibrating the Neural Engine goes with the Neural Engine.
-        #expect(LaunchOptions.options(.inference, for: Self.moe).map(\.flag).filter { $0.hasSuffix("-ane") } == [])
+        #expect(LaunchOptions.options(.inference, for: Self.flint).map(\.flag).filter { $0.hasSuffix("-ane") } == [])
         #expect(LaunchOptions.options(.inference, for: .unknown).map(\.flag).filter { $0.hasSuffix("-ane") }
             == ["--disable-ane", "--recalibrate-ane"])
     }

@@ -259,7 +259,7 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv, bool app
     throw UsageError("--ane-ffn-minimum-rows requires --ane-ffn-share");
   if (aneFfnShare && !resources.aneFfn.enabled)
     throw UsageError("--ane-ffn-share requires --ane on");
-  if (aneFfnShare) resources.aneFfn.given = AneFfnSetting::fromGiven(aneFfnShare, aneFfnMinimumRows).given;
+  if (aneFfnShare) resources.aneFfn.given = AneSplitSetting::fromGiven(aneFfnShare, aneFfnMinimumRows).given;
   if (!resources.persistentCacheKey.empty() && !resources.cacheDisk.automatic && !resources.cacheDisk.bytes)
     throw UsageError("--persistent-cache requires an SSD cache, which MAX_CACHE_DISK_BYTES 0 turns off");
   if (resources.cacheDiskWritesPerDay && !resources.cacheDisk.automatic && !resources.cacheDisk.bytes)
