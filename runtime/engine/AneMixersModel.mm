@@ -1,12 +1,35 @@
 #include "engine/AneMixersModel.hpp"
+#include "StderrLine.hpp"
 #include "ops/AneMixers.hpp"
 
 #import <Foundation/Foundation.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace splash::engine {
+
+namespace {
+
+// For tests by hand on this branch: SPLASH_ANE_CUT=ROWSxSEGMENTS, as 256x2, fixes how both sides are cut, so that a
+// start times nothing else.
+std::optional<ops::AneMixers::Cut> fixedCut(uint32_t inputs) {
+  const char *text = std::getenv("SPLASH_ANE_CUT");
+  if (!text) return std::nullopt;
+  ops::AneMixers::Cut cut;
+  char end = 0;
+  if (std::sscanf(text, "%ux%u%c", &cut.rows, &cut.segments, &end) != 2 || !ops::AneMixers::cuts(inputs, cut))
+    throw std::invalid_argument(std::string("SPLASH_ANE_CUT takes no ") + text + " for projections of " +
+                                std::to_string(inputs) + " inputs");
+  return cut;
+}
+
+} // namespace
 
 AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedModel &loaded,
                               const ops::ExecutionPlans &operators, std::string_view buildId,
@@ -26,6 +49,11 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
   model.unavailable = [] { return ane::unavailable(); };
   const std::vector<const ops::Projection *> outputs = model::aneMixerOutputs(loaded);
   model.plannedBytes = ops::AneMixers::plannedBytes(layers, outputs);
+  const std::optional<ops::AneMixers::Cut> fixed = fixedCut(layers.front()->inputSize);
+  if (fixed && !outputs.empty()) static_cast<void>(fixedCut(outputs.front()->inputSize));
+  if (fixed)
+    logLine("SPLASH_ANE_CUT: the Neural Engine takes ", fixed->rows, " rows at a time in ", fixed->segments,
+            " segments on both sides.");
   // Checks every program of the split against the GPU, and returns the largest error.
   const auto check = [&operators, runtime](ops::AneMixers &split) {
     double error = 0.0;
@@ -39,8 +67,9 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
     });
     return error;
   };
-  model.prepare = [&backend, layers, outputs, cancelled, check](ops::AneMixers::Shares shares, bool withOutputs,
+  model.prepare = [&backend, layers, outputs, cancelled, check, fixed](ops::AneMixers::Shares shares, bool withOutputs,
                                                                 uint32_t trial) {
+    if (fixed) shares.cuts = {*fixed, *fixed};
     AneMixersPrepared prepared{std::make_unique<ops::AneMixers>(
         backend, layers, ops::AneMixers::kMinimumRows, cancelled,
         withOutputs ? std::span(outputs) : std::span<const ops::Projection *const>{}, shares, trial)};
@@ -59,10 +88,12 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
   model.cuts[size_t(ops::AneMixers::Side::Input)] = ops::AneMixers::firstCut(layers.front()->inputSize);
   if (!outputs.empty())
     model.cuts[size_t(ops::AneMixers::Side::Output)] = ops::AneMixers::firstCut(outputs.front()->inputSize);
-  model.timeCut = [cancelled, inputs = layers.front()->inputSize,
+  if (fixed) model.cuts = {*fixed, *fixed};
+  model.timeCut = [cancelled, fixed, inputs = layers.front()->inputSize,
                    outputInputs = outputs.empty() ? 0 : outputs.front()->inputSize](
                       ops::AneMixers *split, ops::AneMixers::Side side, ops::AneMixers::Cut cut) {
     constexpr double none = std::numeric_limits<double>::infinity();
+    if (fixed) return cut == *fixed ? 1.0 : none;
     if (!ops::AneMixers::cuts(side == ops::AneMixers::Side::Input ? inputs : outputInputs, cut)) return none;
     try {
       return split->timeCut(side, cut, cancelled);
@@ -82,7 +113,8 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
   const std::string key = ops::AneMixers::calibrationKey(layers, operators.linear(), outputs) + " device " +
                           backend.capabilities().deviceName +
                           " macos " + [[NSProcessInfo processInfo] operatingSystemVersionString].UTF8String +
-                          " build " + std::string(buildId);
+                          " build " + std::string(buildId) +
+                          (fixed ? " cut " + std::to_string(fixed->rows) + "x" + std::to_string(fixed->segments) : "");
   model.recall = [key]() -> std::optional<ops::ane_ffn::Calibration> {
     const std::optional<std::string> line = ane::recall(key);
     return line ? ops::ane_ffn::Calibration::parse(*line) : std::nullopt;
