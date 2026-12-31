@@ -451,6 +451,39 @@ void computes(MetalBackend &backend, const Linear &linear, const Model &model, d
   if (split->allocatedBytes() != served) fail("a trial's memory stays");
   section(of + "a trial of two layers computes their bits, and the same share then serves every layer");
 
+  // Fewer rows at a time change no bit; other segments add in another order. The plan holds any of them.
+  const AneMixers::Cut first = AneMixers::firstCut(kInputs);
+  const uint64_t planned = AneMixers::plannedBytes(model.layers(), {}, {share, 1.0});
+  for (const AneMixers::Cut cut : {AneMixers::Cut{512, first.segments}, {1024, first.segments}, {128, first.segments},
+                                   {2048, 1}, {512, 4}, {256, 8}}) {
+    const std::string label = std::to_string(cut.rows) + " rows in " + std::to_string(cut.segments) + " segments";
+    // Timed by itself first, as a start does.
+    if (const double took = split->timeCut(Side::Input, cut, {}); !(took > 0.0 && took < 1000.0))
+      fail(label + " took " + std::to_string(took) + " ms");
+    split->setShares({share, 1.0, {cut}}, {});
+    if (split->cut(Side::Input) != cut || split->allocatedBytes() > planned)
+      fail(label + ": another cut, or over the plan");
+    for (const std::array<uint32_t, 2> rows : {std::array{2048u, 2048u}, {704u, 673u}}) {
+      const Forward got = forward(backend, linear, model, split.get(), inputs, rows);
+      const Forward gpu = forward(backend, linear, model, nullptr, inputs, rows);
+      if (!got.usable) fail(label + ": unusable: " + split->reason());
+      for (uint32_t layer = 1; layer < kLayers; ++layer) {
+        const std::vector<uint16_t> &output = got.outputs[layer][0];
+        const auto end = output.begin() + rows[0] * model.projections[layer].outputSize;
+        if (cut.segments == first.segments && !std::equal(output.begin(), end, whole[layer].begin()))
+          fail(label + ", layer " + std::to_string(layer) + ": other bits than all rows at once");
+        if (const double error =
+                difference(model, layer, gpu.outputs[layer][0], output, filledColumns(model.projections[layer]));
+            !(error <= kMaximumError))
+          fail(label + ", layer " + std::to_string(layer) + ": too far from the GPU");
+      }
+    }
+  }
+  test::rejects([&] { split->setShares({share, 1.0, {AneMixers::Cut{512, 3}}}, {}); }, "no such cut",
+                "cut its inputs into three");
+  split->setShares({share, 1.0}, {});
+  section(of + "the same bits from fewer rows at a time, and within the plan in any number of segments");
+
   const MetalBuffer normalized = normalizedRows(backend, kChunkRows),
                     projected = test::sharedBuffer(backend, uint64_t{kChunkRows} * 1088 * sizeof(uint16_t));
   if (const double error = split->verify(linear, normalized, projected, {}); !(error > 0.0 && error <= kMaximumError))

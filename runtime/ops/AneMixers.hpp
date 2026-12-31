@@ -19,6 +19,8 @@ namespace splash::ops {
 // the columns and never of the rows, as a row's bits would then depend on its place in the command.
 struct AneMixersShares final {
   double inputs = 1.0, outputs = 1.0;
+  // How it multiplies each side's, or for a cut of no rows as AneMixers::firstCut() does.
+  std::array<ane_ffn::Cut, 2> cuts{};
   bool operator==(const AneMixersShares &) const = default;
 };
 
@@ -34,6 +36,7 @@ public:
   enum class Side : uint8_t { Input, Output };
   static constexpr uint32_t kSides = 2;
   using Shares = AneMixersShares;
+  using Cut = ane_ffn::Cut;
   static constexpr double kLeastShare = 0.25;
   static constexpr uint32_t kMaximumRows = kChunks * SPLASH_PREFILL_TOKEN_BUDGET;
   // Each chunk hands a layer over once a side, and each time ends a command buffer.
@@ -45,25 +48,30 @@ public:
   // Each program projects half of the output channels: an Ultra runs them on its two Neural Engines, and one engine
   // takes no longer for two halves than for the whole.
   static constexpr uint32_t kPrograms = 2;
-  // A function multiplies its input in 2, 4 or 8 equal segments of at most kSegmentInputs values and adds them: the
-  // engine slows on wider ones. An M3 Ultra's two take 2,560 values in 22% less time in two than whole, and 6,144 in
-  // 21% less in four than in two.
-  static constexpr uint32_t kSegmentInputs = 1536, kMostSegments = 8;
-  [[nodiscard]] static constexpr uint32_t segmentsOf(uint32_t inputs) noexcept {
+  // The cut a start begins with: all rows at once, in 2, 4 or 8 segments of at most kSegmentInputs values. It suits an
+  // M3 Ultra's two engines, which take 6,144 values in 21% less time in four segments than in two. Where the engine's
+  // time counts, the start times the others (engine::quickestCut).
+  static constexpr uint32_t kSegmentInputs = 1536;
+  [[nodiscard]] static constexpr Cut firstCut(uint32_t inputs) noexcept {
     uint32_t segments = 2;
-    while (segments < kMostSegments && inputs / segments > kSegmentInputs) segments *= 2;
-    return segments;
+    while (segments < Cut::kMostSegments && inputs / segments > kSegmentInputs) segments *= 2;
+    return {SPLASH_PREFILL_TOKEN_BUDGET, segments};
   }
+  // Whether a function of these inputs can be cut so.
+  [[nodiscard]] static bool cuts(uint32_t inputs, Cut cut) noexcept;
 
   // Takes commands of `minimumRows` rows or more. Compiles and loads until `interrupted` (ane::Interrupted).
-  // `outputs` are the mixers' output projections, a layer each; empty leaves them on the GPU.
+  // `outputs` are the mixers' output projections, a layer each; empty leaves them on the GPU. `trial` layers
+  // build it as tryShares() does.
   AneMixers(metal::MetalBackend &backend, std::span<const Projection *const> layers, uint32_t minimumRows,
-            std::function<bool()> interrupted, std::span<const Projection *const> outputs = {}, Shares shares = {});
+            std::function<bool()> interrupted, std::span<const Projection *const> outputs = {}, Shares shares = {},
+            uint32_t trial = 0);
   ~AneMixers() override { settle(); }
   [[nodiscard]] AneMixers *mixers() noexcept override { return this; }
 
   // Why the split does not take the mixers' projections `layers` of `side`, or null when it does.
   [[nodiscard]] static const char *unsupported(std::span<const Projection *const> layers, Side side = Side::Input);
+  // In whichever cut takes the most.
   [[nodiscard]] static uint64_t plannedBytes(std::span<const Projection *const> layers,
                                              std::span<const Projection *const> outputs = {}, Shares shares = {});
   // The first columns of a projection that make up `share` of them, to the nearest tile that a view of the rest may
@@ -77,12 +85,18 @@ public:
     return takesOutputs() ? std::max(shares_.inputs, shares_.outputs) : shares_.inputs;
   }
   [[nodiscard]] Shares shares() const noexcept { return shares_; }
-  // Between commands: gives the engine other parts, each in [kLeastShare, 1], and the memory they need. Compiles and
-  // loads the programs of the sides that change as the constructor does; a failure stops the split.
+  // How the side's functions are cut.
+  [[nodiscard]] Cut cut(Side side) const noexcept { return sides_[size_t(side)].built.cut; }
+  // Between commands: gives the engine other parts, each in [kLeastShare, 1], and cuts, and the memory they need.
+  // Compiles and loads the programs of the sides that change as the constructor does; a failure stops the split.
   void setShares(Shares shares, const std::function<bool()> &interrupted);
-  // The same for timing commands of whole chunks in the first `layers` layers, and for no other command until
-  // setShares(): a twelfth of the functions or so, which compile that much sooner.
+  // The same for timing commands of kPairRows or kMaximumRows in the first `layers` layers, and for no other command
+  // until setShares(): a sixth of the functions or fewer, which compile that much sooner.
   void tryShares(Shares shares, uint32_t layers, const std::function<bool()> &interrupted);
+  // Between commands: the Neural Engine's milliseconds for a full chunk of the side's first projection in `cut`, by
+  // itself. Builds the side for that alone, so no command may follow until setShares() or tryShares(). Throws
+  // ane::Refused where the engine takes no such function; the side then has no programs, but the split may go on.
+  [[nodiscard]] double timeCut(Side side, Cut cut, const std::function<bool()> &interrupted);
   // Between commands: leaves the output projections to the GPU for good, and gives back their programs and memory.
   void dropOutputs();
   [[nodiscard]] uint32_t minimumRows() const noexcept override { return minimumRows_; }
@@ -161,6 +175,13 @@ private:
     uint32_t layer = 0, lane = 0;
     uint64_t ready = 0;
   };
+  // What a side is built for: a share in a cut, its first layers and the longest of kFunctionRows.
+  struct Built final {
+    double share = 0.0;
+    Cut cut;
+    size_t layers = 0, functions = 0;
+    bool operator==(const Built &) const = default;
+  };
   // The input projections of the layers' mixers, or their output projections.
   struct Half final {
     std::vector<Projection> layers;
@@ -170,7 +191,8 @@ private:
     // The Neural Engine takes fp16 values under 2^-14 for zero, so each layer's weights are multiplied by its factor,
     // and the join divides by it.
     std::vector<float> factors;
-    uint32_t inputs = 0, segments = 0, firstProgram = 0, firstLane = 0;
+    Built built;
+    uint32_t inputs = 0, programs = 0, firstLane = 0;
     // A program holds kMostInFlight evaluations in flight: the layers take turns over as many copies as that needs.
     uint32_t copies = 1;
     Memory memory;
@@ -185,8 +207,8 @@ private:
   [[nodiscard]] static Part partOf(uint32_t columns, uint32_t program) noexcept;
   // plannedBytes() counts these allocations, and the constructor makes them.
   template <class MakeBuffer, class MakeSurface>
-  [[nodiscard]] static Memory allocate(std::span<const Projection *const> layers, double share, MakeBuffer &&buffer,
-                                       MakeSurface &&surface);
+  [[nodiscard]] static Memory allocate(std::span<const Projection *const> layers, double share, uint32_t segments,
+                                       MakeBuffer &&buffer, MakeSurface &&surface);
   [[nodiscard]] static std::string source(const Half &half, uint32_t channels, uint32_t rows, uint32_t copy);
   // The smallest that holds `rows` rows of the program's channels.
   [[nodiscard]] static const Function &function(const Half &half, uint32_t program, uint32_t channels, uint32_t rows,
@@ -196,19 +218,24 @@ private:
   [[nodiscard]] float factorOf(const Half &half, uint32_t layer, const metal::MetalBuffer &peaks) const;
   void requireJoined() const override;
 
-  // Builds the side for its share; the split may hold another build of it.
-  void prepare(Side side, std::span<const Projection> layers, std::span<const uint32_t> functionRows,
-               const std::function<bool()> &interrupted);
-  // Builds each side that another share, or a trial, asks for: for its first `trial` layers, or for all where 0.
+  // In programs_, where the inputs' come first.
+  [[nodiscard]] uint32_t firstProgram(Side side) const noexcept {
+    return side == Side::Input ? 0 : sides_[size_t(Side::Input)].programs;
+  }
+  // Gives back what the side holds.
+  void clear(Side side);
+  void build(Side side, const Built &built, const std::function<bool()> &interrupted);
+  // Builds the side in place of the build before; one that fails leaves none.
+  void prepare(Side side, const Built &built, const std::function<bool()> &interrupted);
+  // Prepares each side that another share, cut or trial asks for: its first `trial` layers, or all where 0.
   void rebuild(Shares shares, uint32_t trial, const std::function<bool()> &interrupted);
+  void requireIdle(const char *change) const;
 
   // Until a start times both (setOutputRows), only the commands that two chunks do not hold take the outputs.
   uint32_t minimumRows_, outputRows_ = kPairRows + 1;
   // Of the command being encoded.
   uint32_t commandChunks_ = 2;
   Shares shares_;
-  // The layers a trial was built for, or 0.
-  uint32_t trial_ = 0;
   std::array<std::vector<Projection>, kSides> projections_;
   std::array<Half, kSides> sides_;
 };
