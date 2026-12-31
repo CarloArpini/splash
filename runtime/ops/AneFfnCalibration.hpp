@@ -135,6 +135,8 @@ struct Calibration final {
   uint32_t outputRows = 0;
   // The part of the mixers' input columns that runs there.
   double share = 1.0;
+  // Those of the mixers' inputs and of their outputs.
+  std::array<Cut, 2> cuts{};
 
   // In a log's words.
   [[nodiscard]] static std::string nextStart(const std::optional<Calibration> &record);

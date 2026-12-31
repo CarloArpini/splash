@@ -990,16 +990,30 @@ down favors none, then down by halves while the split gains 5%. Where the output
 lose at 4,096, it times 8,192 with them against two such commands. The result is
 remembered as below.
 
-Where the outputs gain nothing, the ANE has no time left, and whole inputs may
-already keep the GPU waiting. The start then looks for the share of each input
-projection's columns at which neither waits (`quickestShare`); the GPU computes
-the rest. A command takes the longer of two lines: the GPU's own work, which
-shrinks with the share and which half of the columns shows, and the ANE's, which
-grows. The start times where they should meet and draws the second line again
-until a share is no quicker, four at most past the half. It takes the middle of
-five timings of each, which near the best share vary by up to 2.5%, and builds
-for them only the layers and the chunk they run. The outputs' surfaces go back
-first. The columns the ANE leaves begin at a tile, in any segment.
+Where the outputs do not gain at 4,096, the ANE's own time counts, and how it
+multiplies decides that. A function may take fewer of a chunk's rows at a time,
+and its inputs in one to eight segments whose products it adds: with one engine
+of an M3 Ultra 512 rows of Qwen4's inputs take a quarter less time than 2,048,
+while an M1 Pro is quickest with all. The start therefore times one projection
+on the ANE by itself (`AneMixers::timeCut`), in turns with 2,048 rows down to
+128, then with the best of these in one, two, four and eight segments, for each
+side (`quickestCut`). The plainer cut stays unless another is quicker by more
+than the timings vary. What it finds then has to make the 4,096-row command
+quicker, or the first cut stays. All that follows is timed with it. Fewer rows
+change no bit; another number of segments rounds a sum elsewhere.
+
+Where the outputs gain nothing even so, the ANE has no time left, and whole
+inputs may already keep the GPU waiting. The start then looks for the share of
+each input projection's columns at which neither waits (`quickestShare`), and
+keeps them whole where no share is quicker by more than timings vary; the GPU
+computes the rest. A command takes the longer of two lines: the GPU's own work,
+which shrinks with the share and which half of the columns shows, and the ANE's,
+which grows. The start times where they should meet and draws the second line
+again until a share is no quicker, four at most past the half. It takes the
+middle of five timings of each, which near the best share vary by up to 2.5%,
+and builds for them only the layers and the chunk they run. The outputs'
+surfaces go back first. The columns the ANE leaves begin at a tile, in any
+segment.
 
 The split takes its surfaces and the further chunks' scratch
 whole or not at all: it runs where the plan still holds the context asked for and

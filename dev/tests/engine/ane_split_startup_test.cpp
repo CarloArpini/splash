@@ -1873,6 +1873,10 @@ TEST(SharesWithinTheLimitAreUnchanged) {
                                           " within, " + std::to_string(past) + " past");
 }
 
+using Cut = ops::AneMixers::Cut;
+using Side = ops::AneMixers::Side;
+// Of 2,048 inputs, and of 6,144 outputs.
+constexpr std::array<Cut, 2> kFirstCuts{{{2048, 2}, {2048, 4}}};
 // A target whose mixers' split the test plays: `alone` and `with` give a command's milliseconds by its rows.
 struct FakeMixers {
   uint32_t layers = 40;
@@ -1891,6 +1895,12 @@ struct FakeMixers {
   double share = 1.0;
   std::vector<double> given;
   std::vector<uint32_t> trials;
+  // The layers of the first build, or 0 for all.
+  uint32_t firstBuilt = 0;
+  // The Neural Engine's own time in a cut; unset for one that takes any as long.
+  std::function<double(Side, Cut)> cut;
+  std::array<Cut, 2> cuts{};
+  uint32_t cutsTimed = 0;
   std::optional<Calibration> stored;
   bool keeps = true, healthy = true;
   uint32_t prepared = 0;
@@ -1903,9 +1913,16 @@ struct FakeMixers {
     result.unsupported = unsupported;
     result.unavailable = [this] { return unavailable; };
     result.plannedBytes = bytes;
-    result.prepare = [this](double part, bool outputs) {
+    result.cuts = kFirstCuts;
+    result.timeCut = [this](ops::AneMixers *, Side side, Cut tried) {
+      ++cutsTimed;
+      return cut ? cut(side, tried) : 1.0;
+    };
+    result.prepare = [this](ops::AneMixers::Shares shares, bool outputs, uint32_t trial) {
       ++prepared;
-      share = part;
+      firstBuilt = trial;
+      share = shares.inputs;
+      cuts = shares.cuts;
       AneMixersPrepared made = prepare();
       made.outputs = outputs && both;
       return made;
@@ -1917,8 +1934,10 @@ struct FakeMixers {
              : shared                         ? shared(rows, share)
                                               : with(rows);
     };
-    result.give = [this](ops::AneMixers *, double part, uint32_t trial) {
-      given.push_back(share = part);
+    result.give = [this](ops::AneMixers *, ops::AneMixers::Shares shares, uint32_t trial) {
+      if (shares.inputs != share) given.push_back(shares.inputs);
+      share = shares.inputs;
+      cuts = shares.cuts;
       trials.push_back(trial);
       return trial ? 0.0 : partError;
     };
@@ -1942,6 +1961,8 @@ MixersRun run(FakeMixers &fake, double prefill = 40 * 16.0, AneSplitSetting sett
   fake.timed.clear();
   fake.given.clear();
   fake.trials.clear();
+  fake.cuts = {};
+  fake.cutsTimed = 0;
   fake.share = 1.0;
   fake.prepared = 0;
   result.log = test::capturedStderr([&] {
@@ -1969,9 +1990,12 @@ TEST(MixersCalibrate) {
               near(fake.stored->mixer, 16.0),
           "another calibration was kept");
   require(first.start.plan && first.start.outcome.context == contextWith(fake.bytes), "the plan lacks the split");
+  require(fake.firstBuilt == 5 && !fake.trials.back(),
+          "a start that times builds more than it times, or a trial serves");
   const MixersRun second = run(fake);
-  require(second.finished.outcome.kind == Kind::Split && fake.timed.size() == 1 && fake.prepared == 1,
-          "a remembered calibration was timed again");
+  require(second.finished.outcome.kind == Kind::Split && fake.timed.size() == 1 && fake.prepared == 1 &&
+              !fake.firstBuilt && fake.trials.empty(),
+          "a remembered calibration was timed again, or built for a trial");
   // A full chunk's layer 25% quicker than when it was taken: the Mac was busier then.
   const MixersRun quieter = run(fake, 40 * 12.0);
   require(quieter.finished.outcome.kind == Kind::Split && !fake.timed.empty() &&
@@ -2120,6 +2144,64 @@ TEST(MixersShare) {
   fake.shared = [](uint32_t rows, double share) { return rows / 32.0 * (1.0 + share); };
   const MixersRun none = run(fake);
   require(none.finished.outcome.kind == Kind::NoGain, "a split that only loses serves: " + none.log);
+}
+
+// A start whose outputs do not gain finds the cut in which its Neural Engine is quickest, keeps it where the command is
+// quicker with it, and then finds the share anew.
+TEST(MixersCuts) {
+  FakeMixers fake;
+  // Half as long for 512 rows at a time, and for the outputs a little less in fewer segments.
+  fake.cut = [](Side side, Cut cut) {
+    return side == Side::Input ? (cut.rows == 512 ? 5.0 : 10.0) + cut.segments : 10.0 + cut.segments;
+  };
+  // The Neural Engine keeps the GPU waiting: it finishes 0.64 of the inputs, or all in the quicker cut.
+  const auto needs = [&fake](double slow, double quick) {
+    return [&fake, slow, quick](uint32_t rows, double share) {
+      return rows / 32.0 * std::max(1.0 - 0.2 * share, 0.1 + (fake.cuts[0].rows == 512 ? quick : slow) * share);
+    };
+  };
+  fake.shared = needs(1.1, 0.6);
+  const MixersRun found = run(fake);
+  require(found.finished.outcome.kind == Kind::Split && fake.stored->cuts[0] == Cut{512, 1} &&
+              fake.cuts == fake.stored->cuts && fake.stored->share == 1.0,
+          "the quickest cut does not serve, or not whole inputs with it: " + found.log);
+  require(found.finished.outcome.reason.starts_with(
+              "for commands of 512 rows or more, their inputs 512 rows at a time in 1 segment: 20.5 ms per 4096-row"),
+          "the start says " + found.finished.outcome.reason);
+  require(!fake.trials.back() && std::ranges::count(fake.trials, 0u) == 1, "a build for a trial serves");
+  static_cast<void>(run(fake));
+  require(!fake.cutsTimed && fake.timed.size() == 1 && fake.cuts[0] == Cut{512, 1},
+          "a remembered start timed cuts, or took another");
+  // One that is quicker by itself but no quicker beside the GPU does not stay, and the shares are found without it.
+  fake.stored.reset();
+  fake.shared = needs(1.1, 1.2);
+  const MixersRun kept = run(fake);
+  require(fake.stored && fake.stored->cuts == kFirstCuts && fake.cuts == kFirstCuts && fake.stored->share < 1.0,
+          "a cut that slows the command serves: " + kept.log);
+  // With time left on the Neural Engine no cut is timed.
+  fake.stored.reset();
+  fake.shared = {};
+  fake.both = [](uint32_t rows) { return rows / 48.0; };
+  static_cast<void>(run(fake));
+  require(fake.stored->outputRows && fake.stored->cuts == kFirstCuts && !fake.cutsTimed,
+          "a Neural Engine with time left had its cuts timed");
+  // Outputs that lost gain with the quicker cut of their own.
+  fake.stored.reset();
+  fake.both = [&fake](uint32_t rows) { return rows / (fake.cuts[1].segments == 1 ? 48.0 : 36.0); };
+  const MixersRun both = run(fake);
+  require(fake.stored && fake.stored->outputRows && fake.stored->cuts[1] == Cut{2048, 1} && !fake.given.size(),
+          "the outputs are given up before their cut is found: " + both.log);
+}
+
+// Whole inputs stay where another share gains less than the timings vary.
+TEST(MixersWholeInputsWithinTheirSpread) {
+  FakeMixers fake;
+  uint32_t timing = 0;
+  fake.shared = [&timing](uint32_t rows, double share) {
+    return rows / 32.0 * (share < 1.0 ? 0.795 : 0.8) * (1.0 + 0.01 * (timing++ % 3));
+  };
+  static_cast<void>(run(fake));
+  require(fake.stored && fake.stored->share == 1.0, "a share 0.6% quicker beside timings that vary by 1% serves");
 }
 
 // What serves is checked itself: a part's error is its own programs'.

@@ -18,6 +18,7 @@ namespace {
 
 namespace ane_ffn = ops::ane_ffn;
 using Calibration = ane_ffn::Calibration;
+using Middle = ane_ffn::Middle;
 using Kind = AneSplitOutcome::Kind;
 
 // How much longer than this start's a recalled calibration's timings may read before the start calibrates again.
@@ -30,9 +31,6 @@ constexpr uint32_t kTimedLayers = 5;
 constexpr double kMinimumMixersGain = 0.05;
 // The most shares a start tries past each of its first two, each of which macOS compiles.
 constexpr uint32_t kTriedShares = 4;
-// Of which the middle one counts: near the best share a command's time varies by up to 2.5%, as much as shares differ,
-// and one that a Mac's other work slows by half may not decide.
-constexpr uint32_t kTimings = 5;
 
 std::string grouped(uint32_t tokens) {
   std::string digits = std::to_string(tokens);
@@ -575,26 +573,27 @@ AneSplitStart startAneMixers(const AneMixersModel &model, const AneSplitSetting 
 }
 
 // The share of a job at which a command is quickest, of a Neural Engine that the whole job keeps the GPU waiting for.
-// `gpu` and `whole` are its times without the job and with all of it there, `time` gives that of another share.
+// `gpu` and `whole` are its times without the job and with all of it there, `time` gives that of another share. The
+// whole job stays where no share beats it.
 //
 // Two lines bound a command: the GPU's own work, which shrinks with the share, and the Neural Engine's, which grows.
 // They meet at the best share. Half a job is timed for the first line. The second is not straight, as the kinds of
 // layers wait from different shares on, so it is drawn through the last two shares until one is no quicker. Where none
 // far past the half is quicker than it, the GPU may wait there too, and the search goes on below, from the least share.
-double quickestShare(double gpu, double whole, const std::function<double(double share)> &time) {
+double quickestShare(double gpu, const Middle &whole, const std::function<Middle(double share)> &time) {
   constexpr double half = 0.5, nearby = 1.2;
-  struct Point final {
-    double share, milliseconds;
+  struct Point final : Middle {
+    double share;
   };
-  Point last{1.0, whole}, best = last;
+  Point last{whole, 1.0}, best = last;
   for (const double least : {half, ops::AneMixers::kLeastShare}) {
-    const Point low{least, time(least)};
+    const Point low{time(least), least};
     if (low.milliseconds < best.milliseconds) best = low;
     const double saved = (gpu - low.milliseconds) / least;
     // As if all of the last share's time were the Neural Engine's.
     double share = saved > 0.0 ? gpu / (last.milliseconds / last.share + saved) : 0.0;
     for (uint32_t tried = 0; tried < kTriedShares && share > least && share < last.share; ++tried) {
-      const Point next{share, time(share)};
+      const Point next{time(share), share};
       if (next.milliseconds < best.milliseconds) best = next;
       if (next.milliseconds >= last.milliseconds) break;
       const double waits = (last.milliseconds - next.milliseconds) / (last.share - next.share);
@@ -604,7 +603,7 @@ double quickestShare(double gpu, double whole, const std::function<double(double
     if (best.share > nearby * least) break;
     last = low;
   }
-  return best.share;
+  return best.beats(whole) ? best.share : 1.0;
 }
 
 AneSplitFinished finishAneMixers(const AneMixersModel &model, const AneSplitStart &start, double prefillMilliseconds,
@@ -635,9 +634,17 @@ AneSplitFinished finishAneMixers(const AneMixersModel &model, const AneSplitStar
   AneMixersPrepared prepared;
   bool refused = false;
   const auto errorOf = [&] { return percent(prepared.error) + "% from the GPU's projections"; };
+  // The side's cut where the start found a quicker one than its first.
+  const auto cutOf = [&](ops::AneMixers::Side side) {
+    const ops::AneMixers::Cut cut = record->cuts[size_t(side)];
+    return cut == model.cuts[size_t(side)] ? std::string()
+                                           : " " + std::to_string(cut.rows) + " rows at a time in " +
+                                                 std::to_string(cut.segments) +
+                                                 (cut.segments > 1 ? " segments" : " segment");
+  };
   if (start.givenRows) {
     if (const std::optional<std::string> reason =
-            failed(model.healthy, cancelled, [&] { prepared = model.prepare(1.0, true); }, refused))
+            failed(model.healthy, cancelled, [&] { prepared = model.prepare({}, true, 0); }, refused))
       return finished(Kind::Unavailable, *reason);
     if (prepared.split) prepared.split->setMinimumRows(*start.givenRows);
     return finished(Kind::Split, "for commands of " + std::to_string(*start.givenRows) + " rows or more, as given: " +
@@ -651,94 +658,113 @@ AneSplitFinished finishAneMixers(const AneMixersModel &model, const AneSplitStar
   const auto time = [&](uint32_t rows, Form form) {
     return ane_ffn::usable(model.time(rows, layers, prepared.split.get(), form));
   };
-  // The middle of kTimings of each form, in turns there and back, so that a Mac that slows down meanwhile favors none.
   // A form's first command wakes the Neural Engine and touches surfaces no other has, so it is not timed.
   const auto middle = [&](uint32_t rows, std::initializer_list<Form> forms) {
-    std::vector<std::array<double, kTimings>> timings(forms.size());
     for (const Form form : forms) static_cast<void>(time(rows, form));
-    for (uint32_t turn = 0; turn < kTimings; ++turn)
-      for (size_t i = 0; i < forms.size(); ++i) {
-        const size_t form = turn % 2 ? forms.size() - 1 - i : i;
-        timings[form][turn] = time(rows, forms.begin()[form]);
-      }
-    std::vector<double> middles;
-    for (std::array<double, kTimings> &of : timings) {
-      std::ranges::nth_element(of, of.begin() + kTimings / 2);
-      middles.push_back(of[kTimings / 2]);
-    }
-    return middles;
+    return ane_ffn::inTurns(forms.size(), [&](size_t form) { return time(rows, forms.begin()[form]); });
   };
+  const bool recalled = record && record->aneUnits;
+  using Side = ops::AneMixers::Side;
+  ops::AneMixers::Shares shares{.cuts = model.cuts};
+  if (recalled) shares = {.inputs = record->share, .cuts = record->cuts};
   const auto calibrate = [&] {
-    // The milliseconds of `rows` rows on the GPU alone, with the inputs on the Neural Engine and with the outputs too.
+    // The timings of `rows` rows on the GPU alone, with the inputs on the Neural Engine and with the outputs too.
     struct Timed final {
       uint32_t rows = 0;
-      double gpu = 0.0, inputs = 0.0, outputs = 0.0;
+      Middle gpu, inputs, outputs;
     };
     // Whether the outputs go there too at the sizes looked at so far, longest first.
     bool both = prepared.outputs;
     const auto measure = [&](uint32_t rows) {
       both = both && rows >= ops::AneMixers::kLeastOutputRows;
-      const std::vector<double> took = both ? middle(rows, {Form::Alone, Form::Inputs, Form::Outputs})
+      const std::vector<Middle> took = both ? middle(rows, {Form::Alone, Form::Inputs, Form::Outputs})
                                             : middle(rows, {Form::Alone, Form::Inputs});
-      return Timed{rows, took[0], took[1], both ? took[2] : 0.0};
+      return Timed{rows, took[0], took[1], both ? took[2] : Middle{}};
     };
     // Whether a command saves enough. The first layer's inputs stay on the GPU, as no layer runs before it: one of the
     // few timed, but of all the target's when it serves.
-    const auto saves = [&](double gpu, double split, bool outputs) {
+    const auto saves = [&](const Middle &gpu, const Middle &split, bool outputs) {
       const double timedPart = (layers - 1.0) / layers, servedPart = (model.layers - 1.0) / model.layers;
       const double scale = outputs || layers == 1 ? 1.0 : servedPart / timedPart;
-      return scale * (gpu - split) >= kMinimumMixersGain * gpu;
+      return scale * (gpu.milliseconds - split.milliseconds) >= kMinimumMixersGain * gpu.milliseconds;
     };
+    const auto quickest = [&](const Timed &at) {
+      return both && at.outputs.milliseconds <= at.inputs.milliseconds ? at.outputs : at.inputs;
+    };
+    const auto give = [&](uint32_t trial) { prepared.error = model.give(prepared.split.get(), shares, trial); };
     Timed half = measure(pair);
+    // Outputs that gain here show a Neural Engine with time left, which a quicker one would only wait longer. Without
+    // them its time counts: the start looks for the cuts in which it is quickest, and keeps those that also make the
+    // command quicker beside the GPU. The shares and the least rows are then found with them.
+    if (!both || half.outputs.milliseconds > half.inputs.milliseconds || !saves(half.gpu, half.outputs, true)) {
+      for (const Side side : {Side::Input, Side::Output})
+        if (side == Side::Input || both)
+          shares.cuts[size_t(side)] =
+              ane_ffn::quickestCut(model.cuts[size_t(side)], [&](ops::AneMixers::Cut cut) {
+                return model.timeCut(prepared.split.get(), side, cut);
+              });
+      give(layers);
+      if (shares.cuts != model.cuts) {
+        const Timed cut = measure(pair);
+        if (quickest(cut).beats(quickest(half))) {
+          half = cut;
+        } else {
+          shares.cuts = model.cuts;
+          give(layers);
+        }
+      }
+    }
     // Where a third chunk costs that size more than the outputs save, they may pay in the longest command, which
     // without them is two of half its rows and takes as long.
     Timed top = half;
-    if (both && half.outputs > half.inputs)
-      top = {longest, 2.0 * half.gpu, 2.0 * half.inputs, middle(longest, {Form::Outputs})[0]};
+    const auto twice = [](const Middle &of) { return Middle{2.0 * of.milliseconds, 2.0 * of.least}; };
+    if (both && half.outputs.milliseconds > half.inputs.milliseconds)
+      top = {longest, twice(half.gpu), twice(half.inputs), middle(longest, {Form::Outputs})[0]};
     // Outputs that gain nothing show a Neural Engine without time left. It may be short of it for the inputs too.
-    double share = 1.0;
-    if (!both || top.outputs > top.inputs || !saves(top.gpu, top.outputs, true)) {
+    if (!both || top.outputs.milliseconds > top.inputs.milliseconds || !saves(top.gpu, top.outputs, true)) {
       both = false;
       top = half;
       if (prepared.split) prepared.split->dropOutputs();
-      share = quickestShare(half.gpu, half.inputs, [&](double tried) {
-        static_cast<void>(model.give(prepared.split.get(), tried, layers));
+      shares.inputs = quickestShare(half.gpu.milliseconds, half.inputs, [&](double tried) {
+        shares.inputs = tried;
+        give(layers);
         return middle(pair, {Form::Inputs})[0];
       });
-      prepared.error = model.give(prepared.split.get(), share, 0);
-      // Timed again, as the quickest of several is also the luckiest.
-      if (share < 1.0) top.inputs = half.inputs = middle(pair, {Form::Inputs})[0];
     }
+    give(0);
+    // Timed again, as the quickest of several is also the luckiest.
+    if (shares.inputs < 1.0) top.inputs = half.inputs = middle(pair, {Form::Inputs})[0];
     // The least rows from which every longer command gains, and those from which it gains most with the outputs.
     uint32_t least = 0, outputs = 0;
     const auto gains = [&](const Timed &at) {
-      both = both && at.outputs <= at.inputs;
+      both = both && at.outputs.milliseconds <= at.inputs.milliseconds;
       if (!saves(at.gpu, both ? at.outputs : at.inputs, both)) return false;
       least = at.rows;
       if (both) outputs = std::min(at.rows, pair + 1);
       return true;
     };
-    timed = fixed((both ? std::min(top.inputs, top.outputs) : top.inputs) / layers) + " ms per " +
-            std::to_string(top.rows) + "-row layer against " + fixed(top.gpu / layers) + " on the GPU alone";
+    timed = fixed(quickest(top).milliseconds / layers) + " ms per " + std::to_string(top.rows) +
+            "-row layer against " + fixed(top.gpu.milliseconds / layers) + " on the GPU alone";
     Timed last = top;
     while (gains(last) && last.rows > ops::AneMixers::kMinimumRows)
       last = last.rows > pair ? half : measure(last.rows / 2);
     if (!least) return;
     record = Calibration{.aneUnits = 1,
                          .minimumRows = least,
-                         .gpu = {{{last.rows, last.gpu / layers}, {top.rows, top.gpu / layers}}},
+                         .gpu = {{{last.rows, last.gpu.milliseconds / layers},
+                                  {top.rows, top.gpu.milliseconds / layers}}},
                          .refusals = 0,
                          .mixer = layer,
-                         .alone = top.gpu / layers,
-                         .verified = top.inputs / layers,
+                         .alone = top.gpu.milliseconds / layers,
+                         .verified = top.inputs.milliseconds / layers,
                          .outputRows = outputs,
-                         .share = share};
+                         .share = shares.inputs,
+                         .cuts = shares.cuts};
   };
-  const bool recalled = record && record->aneUnits;
   if (const std::optional<std::string> reason = failed(
           model.healthy, cancelled,
           [&] {
-            prepared = recalled ? model.prepare(record->share, record->outputRows > 0) : model.prepare(1.0, true);
+            prepared = model.prepare(shares, !recalled || record->outputRows, recalled ? 0 : layers);
             if (!recalled) {
               record.reset();
               calibrate();
@@ -767,9 +793,10 @@ AneSplitFinished finishAneMixers(const AneMixersModel &model, const AneSplitStar
                                    (record->share < 1.0
                                         ? ", with " + fixed(100.0 * record->share) + "% of their inputs' columns"
                                         : "") +
-                                   (record->outputRows
-                                        ? ", with their outputs from " + std::to_string(record->outputRows)
-                                        : "") +
+                                   (cutOf(Side::Input).empty() ? "" : ", their inputs" + cutOf(Side::Input)) +
+                                   (record->outputRows ? ", with their outputs from " +
+                                                             std::to_string(record->outputRows) + cutOf(Side::Output)
+                                                       : "") +
                                    (timed.empty() ? "" : ": " + timed) + ", " + errorOf() + " (" +
                                    (recalled ? "set up as calibrated before in " : "calibrated in ") +
                                    secondsSince(started) + ")",
