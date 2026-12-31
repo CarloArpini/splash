@@ -75,6 +75,11 @@ metal::CommandTicket AneSplit::commit(const metal::CommandGraph &graph, metal::C
     throw;
   }
   // After the submission, so that the GPU's first work overlaps the Neural Engine's power-on after an idle.
+  start(jobs);
+  return ticket;
+}
+
+void AneSplit::start(const std::vector<Job> &jobs) {
   for (const Job &job : jobs)
     handoff_->queue(
         job.ready, job.done,
@@ -82,7 +87,6 @@ metal::CommandTicket AneSplit::commit(const metal::CommandGraph &graph, metal::C
           job.program->enqueue(job.binding, event, wait, signal, std::move(report));
         },
         job.lane);
-  return ticket;
 }
 
 bool AneSplit::finish(const metal::CommandTiming &timing) {

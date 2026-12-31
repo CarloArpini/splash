@@ -81,6 +81,8 @@ protected:
   };
   // begin()'s shared part: forgets the jobs encoded, and stops the split if the command before never finished.
   bool restart();
+  // Hands the jobs to the Neural Engine, each to run once its lane's event is ready.
+  void start(const std::vector<Job> &jobs);
   // Throws if the encoded command leaves work of the ANE unread.
   virtual void requireJoined() const = 0;
   // finish() without its log line and judgment; none if the command failed, which stops the split.

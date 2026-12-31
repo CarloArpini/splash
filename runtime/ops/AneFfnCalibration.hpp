@@ -93,6 +93,14 @@ struct ChunkTimings final {
 // Whether `candidate` splits every chunk `incumbent` does, none slower beyond the timings' noise.
 [[nodiscard]] bool slowerNowhere(const ChunkTimings &candidate, const ChunkTimings &incumbent);
 
+// How the Neural Engine multiplies a chunk of a mixer's projection: so many of its rows at a time, and its inputs in so
+// many equal segments, whose products it adds. The rows change no bit, the segments the order of a sum.
+struct Cut final {
+  static constexpr uint32_t kMostSegments = 8;
+  uint32_t rows = 0, segments = 0;
+  bool operator==(const Cut &) const = default;
+};
+
 // The split a calibration found, which later starts take again; units of zero where one or two steps do not gain.
 // `refusals` counts starts in a row whose split the Neural Engine refused; kRefusals leave the GPU alone.
 // `alone` is the longer of the two timings of the GPU alone its units rest on, `verified` what verify() took the ANE.
