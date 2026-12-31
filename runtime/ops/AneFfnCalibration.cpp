@@ -167,6 +167,44 @@ std::string Calibration::withoutSplit() const {
   return "the Neural Engine refused its split twice in a row; " + nextStart(*this);
 }
 
+bool Middle::beats(const Middle &other) const noexcept {
+  if (!std::isfinite(milliseconds) || !std::isfinite(other.milliseconds)) return std::isfinite(milliseconds);
+  return other.milliseconds - milliseconds > std::max(milliseconds - least, other.milliseconds - other.least);
+}
+
+std::vector<Middle> inTurns(size_t forms, const std::function<double(size_t form)> &time) {
+  std::vector<std::array<double, kTimings>> timings(forms);
+  for (uint32_t turn = 0; turn < kTimings; ++turn)
+    for (size_t i = 0; i < forms; ++i) {
+      const size_t form = turn % 2 ? forms - 1 - i : i;
+      timings[form][turn] = time(form);
+    }
+  std::vector<Middle> middles;
+  for (std::array<double, kTimings> &of : timings) {
+    std::ranges::sort(of);
+    middles.push_back({of[kTimings / 2], of.front()});
+  }
+  return middles;
+}
+
+Cut quickestCut(Cut first, const std::function<double(Cut)> &time) {
+  // 64 take 1.6 to 2.1 times as long as the best on an M1 Pro and on one engine of an M3 Ultra.
+  constexpr uint32_t kLeastRows = 128;
+  // The first of the cuts, the plainest one, that the quickest does not beat.
+  const auto quickest = [&](const std::vector<Cut> &cuts) {
+    const std::vector<Middle> middles = inTurns(cuts.size(), [&](size_t cut) { return time(cuts[cut]); });
+    const Middle &best = *std::ranges::min_element(middles, {}, &Middle::milliseconds);
+    return cuts[size_t(std::ranges::find_if(middles, [&](const Middle &cut) { return !best.beats(cut); }) -
+                       middles.begin())];
+  };
+  std::vector<Cut> cuts;
+  for (uint32_t rows = first.rows; rows >= kLeastRows; rows /= 2) cuts.push_back({rows, first.segments});
+  const uint32_t rows = quickest(cuts).rows;
+  cuts.clear();
+  for (uint32_t segments = 1; segments <= Cut::kMostSegments; segments *= 2) cuts.push_back({rows, segments});
+  return quickest(cuts);
+}
+
 std::string Calibration::text() const {
   std::ostringstream text;
   text << std::setprecision(9) << kCalibrationTag << ' ' << aneUnits << ' ' << minimumRows;

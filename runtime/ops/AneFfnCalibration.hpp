@@ -94,6 +94,25 @@ struct Cut final {
   bool operator==(const Cut &) const = default;
 };
 
+// Of which the middle one counts: near the best share a command's time varies by up to 2.5%, as much as shares differ,
+// and one that a Mac's other work slows by half may not decide.
+inline constexpr uint32_t kTimings = 5;
+// A form's middle timing and its least. As other work only ever lengthens one, the two tell how far they vary.
+struct Middle {
+  double milliseconds = 0.0, least = 0.0;
+  // Whether it is quicker by more than either's timings vary: a start keeps the plainer of two forms as quick as each
+  // other, so that starts agree.
+  [[nodiscard]] bool beats(const Middle &other) const noexcept;
+};
+// Of kTimings of each of the forms, in turns there and back, so that a Mac that slows down meanwhile favors none.
+[[nodiscard]] std::vector<Middle> inTurns(size_t forms, const std::function<double(size_t form)> &time);
+
+// The cut in which a Neural Engine is quickest, by itself: `time` gives a timing of one, infinite where it takes none.
+// First of all rows and halves of them, in the segments of `first`, then of all segments in those rows. The rows go
+// first and are all tried, as a step may hide the best: one engine of an M3 Ultra takes as long with 1,024 rows as with
+// 2,048, and a quarter less with 512.
+[[nodiscard]] Cut quickestCut(Cut first, const std::function<double(Cut)> &time);
+
 // The split a calibration found, which later starts take again; units of zero where one or two steps do not gain.
 // `refusals` counts starts in a row whose split the Neural Engine refused; kRefusals leave the GPU alone.
 // `alone` is the longer of the two timings of the GPU alone its units rest on, `verified` what verify() took the ANE.
