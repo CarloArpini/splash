@@ -228,13 +228,14 @@ TEST(SlowerNowhere) {
 
 // A calibration comes back from its line as it was; a line of another version, count or range is none.
 TEST(CalibrationText) {
-  const Calibration made{8, 655, {{{512, 5.25}, {2048, 19.375}}}, 1, 15, 13.5, 19.5, 210.25, 4097, 0.796875};
+  const Calibration made{8, 655, {{{512, 5.25}, {2048, 19.375}}}, 1, 15, 13.5, 19.5, 210.25, 4097, 0.796875,
+                         {{{512, 2}, {2048, 8}}}};
   const std::optional<Calibration> back = Calibration::parse(made.text());
   require(back && back->aneUnits == 8 && back->minimumRows == 655 && back->gpu[0].rows == 512 &&
               back->gpu[0].milliseconds == 5.25 && back->gpu[1].rows == 2048 &&
               back->gpu[1].milliseconds == 19.375 && back->refusals == 1 && back->twoStepUnits == 15 &&
               back->mixer == 13.5 && back->alone == 19.5 && back->verified == 210.25 &&
-                  back->outputRows == 4097 && back->share == 0.796875,
+                  back->outputRows == 4097 && back->share == 0.796875 && back->cuts == made.cuts,
           "a calibration did not come back as it was: " + made.text());
   const std::optional<Calibration> oneOnly =
       Calibration::parse(Calibration{8, 655, {{{512, 5.25}, {2048, 19.375}}}, 0, 0, 13.5, 19.5, 210.25}.text());
@@ -251,19 +252,19 @@ TEST(CalibrationText) {
               refused->refusals == 2 && !Calibration::parse(Calibration{}.text()),
           "a record of no split came back other than of its refusals");
   for (const std::string_view line : {"", "ane-ffn-calibration-5 8 655 512 5.25 2048 19.375 0 15 13.5 19.5 210.25",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 0 0 1 19.5 0",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 0 0 1 19.5 210.25 1 0",
-                                      "ane-ffn-calibration-6 8 0 512 5.25 2048 19.375 0 0 0 19.5 210.25 0",
-                                      "ane-ffn-calibration-6 0 0 512 5.25 2048 19.375 0 15 0 0 0 0",
-                                      "ane-ffn-calibration-6 0 655 0 0 0 0 0 0 0 0 0 0",
-                                      "ane-ffn-calibration-6 8 655 2048 19.375 512 5.25 0 0 0 19.5 210.25 0",
-                                      "ane-ffn-calibration-6 8 655 512 0 2048 19.375 0 0 0 19.5 210.25 0",
-                                      "ane-ffn-calibration-6 8 655 512 nan 2048 19.375 0 0 0 19.5 210.25 0",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 0 0 -1 19.5 210.25 0",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 0 0 0 0 210.25 0",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 0 0 0 19.5 0 0",
-                                      "ane-ffn-calibration-6 0 0 0 0 0 0 3 0 0 0 0 0",
-                                      "ane-ffn-calibration-6 8 655 512 5.25 2048 19.375 2 0 0 19.5 210.25 0"})
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 0 0 1 19.5 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 0 0 1 19.5 210.25 1 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 0 512 5.25 2048 19.375 0 0 0 19.5 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 0 0 512 5.25 2048 19.375 0 15 0 0 0 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 0 655 0 0 0 0 0 0 0 0 0 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 2048 19.375 512 5.25 0 0 0 19.5 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 0 2048 19.375 0 0 0 19.5 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 nan 2048 19.375 0 0 0 19.5 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 0 0 -1 19.5 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 0 0 0 0 210.25 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 0 0 0 19.5 0 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 0 0 0 0 0 0 3 0 0 0 0 0 0 0 0 0",
+                                      "ane-ffn-calibration-7 8 655 512 5.25 2048 19.375 2 0 0 19.5 210.25 0 0 0 0 0"})
     require(!Calibration::parse(line), "\"" + std::string(line) + "\" was taken for a calibration");
 }
 

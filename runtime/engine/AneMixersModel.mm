@@ -3,6 +3,9 @@
 
 #import <Foundation/Foundation.h>
 
+#include <limits>
+#include <utility>
+
 namespace splash::engine {
 
 AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedModel &loaded,
@@ -36,11 +39,12 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
     });
     return error;
   };
-  model.prepare = [&backend, layers, outputs, cancelled, check](double share, bool withOutputs) {
+  model.prepare = [&backend, layers, outputs, cancelled, check](ops::AneMixers::Shares shares, bool withOutputs,
+                                                                uint32_t trial) {
     AneMixersPrepared prepared{std::make_unique<ops::AneMixers>(
         backend, layers, ops::AneMixers::kMinimumRows, cancelled,
-        withOutputs ? std::span(outputs) : std::span<const ops::Projection *const>{}, ops::AneMixers::Shares{share})};
-    prepared.error = check(*prepared.split);
+        withOutputs ? std::span(outputs) : std::span<const ops::Projection *const>{}, shares, trial)};
+    if (!trial) prepared.error = check(*prepared.split);
     prepared.outputs = prepared.split->takesOutputs();
     return prepared;
   };
@@ -52,8 +56,22 @@ AneMixersModel aneMixersModel(metal::MetalBackend &backend, const model::LoadedM
     split->setOutputRows(outputRows);
     return milliseconds;
   };
-  model.give = [cancelled = std::move(cancelled), check](ops::AneMixers *split, double share, uint32_t trial) {
-    const ops::AneMixers::Shares shares{.inputs = share, .outputs = split->shares().outputs};
+  model.cuts[size_t(ops::AneMixers::Side::Input)] = ops::AneMixers::firstCut(layers.front()->inputSize);
+  if (!outputs.empty())
+    model.cuts[size_t(ops::AneMixers::Side::Output)] = ops::AneMixers::firstCut(outputs.front()->inputSize);
+  model.timeCut = [cancelled, inputs = layers.front()->inputSize,
+                   outputInputs = outputs.empty() ? 0 : outputs.front()->inputSize](
+                      ops::AneMixers *split, ops::AneMixers::Side side, ops::AneMixers::Cut cut) {
+    constexpr double none = std::numeric_limits<double>::infinity();
+    if (!ops::AneMixers::cuts(side == ops::AneMixers::Side::Input ? inputs : outputInputs, cut)) return none;
+    try {
+      return split->timeCut(side, cut, cancelled);
+    } catch (const ane::Refused &) {
+      return none;
+    }
+  };
+  model.give = [cancelled = std::move(cancelled), check](ops::AneMixers *split, ops::AneMixers::Shares shares,
+                                                         uint32_t trial) {
     if (trial) {
       split->tryShares(shares, trial, cancelled);
       return 0.0;

@@ -18,7 +18,7 @@ constexpr double kMinimumGain = 0.05;
 // How much longer than the GPU's alone a chunk's split layer may take: about the spread of its timings.
 constexpr double kChunkNoise = 0.02;
 // Renumbered when a Calibration's fields change.
-constexpr std::string_view kCalibrationTag = "ane-ffn-calibration-6";
+constexpr std::string_view kCalibrationTag = "ane-ffn-calibration-7";
 
 // Infinite where no function holds `rows` rows.
 double functionLayer(const ChunkTimings &timings, uint32_t rows) {
@@ -211,6 +211,7 @@ std::string Calibration::text() const {
   for (const ChunkTimings::Gpu &point : gpu) text << ' ' << point.rows << ' ' << point.milliseconds;
   text << ' ' << refusals << ' ' << twoStepUnits << ' ' << mixer << ' ' << alone << ' ' << verified << ' '
        << outputRows << ' ' << share;
+  for (const Cut &cut : cuts) text << ' ' << cut.rows << ' ' << cut.segments;
   return text.str();
 }
 
@@ -224,6 +225,7 @@ std::optional<Calibration> Calibration::parse(std::string_view text) {
   for (ChunkTimings::Gpu &point : calibration.gpu) in >> point.rows >> point.milliseconds;
   in >> calibration.refusals >> calibration.twoStepUnits >> calibration.mixer >> calibration.alone >>
       calibration.verified >> calibration.outputRows >> calibration.share;
+  for (Cut &cut : calibration.cuts) in >> cut.rows >> cut.segments;
   std::string rest;
   if (!in || tag != kCalibrationTag || (in >> rest) || calibration.refusals > kRefusals) return std::nullopt;
   const auto &[low, high] = calibration.gpu;

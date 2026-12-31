@@ -72,14 +72,17 @@ struct AneMixersModel final {
   std::string unsupported;
   std::function<std::optional<std::string>()> unavailable;
   uint64_t plannedBytes = 0;
-  // With `share` of each input projection's columns, and the output projections too where asked and supported.
-  std::function<AneMixersPrepared(double share, bool outputs)> prepare;
+  // With these shares of the input projections, and the output projections too where asked and supported. With `trial`
+  // layers, only for timing commands of two chunks or four in that many first ones; 0 serves, and is checked.
+  std::function<AneMixersPrepared(ops::AneMixers::Shares shares, bool outputs, uint32_t trial)> prepare;
   // The GPU's milliseconds over a command of `rows` rows in the first `layers` layers.
   std::function<double(uint32_t rows, uint32_t layers, ops::AneMixers *split, AneMixersForm form)> time;
-  // Leaves the split `share` of each input projection's columns, and the GPU the rest.
-  // With `trial` layers, only for timing the pair of chunks in that many first ones; 0 serves, checked as prepare()
-  // checks, and returns its error.
-  std::function<double(ops::AneMixers *split, double share, uint32_t trial)> give;
+  // Builds the split again as prepare() would, and returns the error of one that serves.
+  std::function<double(ops::AneMixers *split, ops::AneMixers::Shares shares, uint32_t trial)> give;
+  // How a side's functions are cut until a start finds a quicker way, and the Neural Engine's milliseconds for one of
+  // its projections in another cut, by itself; infinite where it takes none.
+  std::array<ops::AneMixers::Cut, ops::AneMixers::kSides> cuts{};
+  std::function<double(ops::AneMixers *split, ops::AneMixers::Side side, ops::AneMixers::Cut cut)> timeCut;
   std::function<std::optional<ops::ane_ffn::Calibration>()> recall;
   std::function<bool(const ops::ane_ffn::Calibration &calibration)> remember;
   std::function<bool()> healthy;
