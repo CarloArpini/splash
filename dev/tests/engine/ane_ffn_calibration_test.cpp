@@ -8,9 +8,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -385,6 +387,61 @@ TEST(TimedSharesWithinTheLimit) {
     require(timedUnits(units, 32) == std::vector<uint32_t>{16, 32},
             "the shares of " + std::to_string(units) + " units were not timed at 16 and 32");
   require(timedUnits(50, 24) == std::vector<uint32_t>{12, 24}, "a lower limit did not move both shares");
+}
+
+// The cut found on a made-up chip whose timings are up to `noise` longer at random.
+Cut quickestOn(const std::function<double(Cut)> &chip, Cut first, double noise = 0.0, uint32_t seed = 1) {
+  std::minstd_rand random(seed);
+  std::uniform_real_distribution<double> longer(1.0, 1.0 + noise);
+  return quickestCut(first, [&](Cut cut) { return chip(cut) * longer(random); });
+}
+std::string wordsOf(Cut cut) { return std::to_string(cut.rows) + " rows in " + std::to_string(cut.segments); }
+
+// A chip's quickest cut is found across a step that hides it, and in the segments that suit its rows.
+TEST(TheQuickestCut) {
+  // As an M3 Ultra's one engine: no quicker until a piece fits its memory, here 512 rows of 1,024 values, and then a
+  // third quicker; more pieces cost time of their own.
+  const auto fits = [](Cut cut) {
+    return (cut.rows * 2048 / cut.segments > 512 * 1024 ? 10.0 : 6.0) + 0.02 * (2048 / cut.rows) * cut.segments;
+  };
+  uint32_t timed = 0;
+  const Cut found = quickestOn([&](Cut cut) { return ++timed, fits(cut); }, {2048, 2});
+  require(found == Cut{512, 2}, "a step hides the quickest cut: " + wordsOf(found));
+  require(timed == 9 * kTimings, "the search took " + std::to_string(timed) + " timings");
+  for (uint32_t seed = 1; seed <= 200; ++seed)
+    if (const Cut noisy = quickestOn(fits, {2048, 2}, 0.04, seed); fits(noisy) > 1.03 * fits(found))
+      require(false, "timings that vary by 4% lead to " + wordsOf(noisy));
+  // One that slows on narrow inputs takes them whole.
+  require(quickestOn([](Cut cut) { return 10.0 + cut.segments + 2048.0 / cut.rows; }, {2048, 2}) == Cut{2048, 1},
+          "a chip that takes whole inputs best got segments");
+  // One that refuses a cut takes another.
+  require(quickestOn([&](Cut cut) { return cut.rows == 512 ? std::numeric_limits<double>::infinity() : fits(cut); },
+                     {2048, 2}) == Cut{256, 1},
+          "a cut the Neural Engine refuses was taken, or ended the search");
+}
+
+// Where cuts differ by less than their timings vary, the first stays in most starts; the quickest by luck would in few.
+TEST(TheFirstCutStaysWhereNoneIsClearlyQuicker) {
+  uint32_t kept = 0;
+  for (uint32_t seed = 1; seed <= 200; ++seed)
+    kept += quickestOn([](Cut cut) { return cut.rows == 512 ? 9.97 : 10.0; }, {2048, 1}, 0.04, seed) == Cut{2048, 1};
+  require(kept > 100, "of cuts as quick as each other the first stays in " + std::to_string(kept) + " of 200 starts");
+  require(Middle{9.0, 8.9}.beats({9.2, 9.1}) && !Middle{9.0, 8.7}.beats({9.2, 9.1}) &&
+              !Middle{9.0, 8.9}.beats({9.2, 8.9}) && !Middle{9.0, 9.0}.beats({9.0, 9.0}),
+          "a form beats another by less than either's timings vary");
+}
+
+// Forms take turns there and back, so that a Mac that slows down favors neither, and a slow timing moves none.
+TEST(FormsInTurns) {
+  std::vector<size_t> order;
+  const std::vector<Middle> middles = inTurns(2, [&](size_t form) {
+    order.push_back(form);
+    return order.size() == 3 ? 50.0 : static_cast<double>(order.size());
+  });
+  require(order == std::vector<size_t>{0, 1, 1, 0, 0, 1, 1, 0, 0, 1}, "the forms are timed in another order");
+  require(middles[0].milliseconds == 5.0 && middles[0].least == 1.0 && middles[1].milliseconds == 7.0 &&
+              middles[1].least == 2.0,
+          "another timing than the middle one counts");
 }
 
 int main(int argc, char **argv) { return splash::test::runTests("ane-ffn-calibration", argc, argv); }
